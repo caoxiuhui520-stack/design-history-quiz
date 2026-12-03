@@ -18,6 +18,7 @@ import {
   type LeaderRow,
 } from '../cloud';
 import { CLOUD_FEATURES_ENABLED, RELEASE_ORIGIN } from '../cloud/config';
+import { lastAccount, listAccounts, rememberAccount, toEmail } from '../cloud/alias';
 import {
   applyCloudProgress,
   setNickname as setLocalNickname,
@@ -62,6 +63,9 @@ export function Account({
   const [pending, setPending] = useState<Challenge | null>(null);
   const [nickname, setNick] = useState('');
   const [syncing, setSyncing] = useState(false);
+  /** 本机记住的账号，用于「上次登录：xxx」一键预填 */
+  const [known] = useState(() => listAccounts());
+  const [last] = useState(() => lastAccount());
 
   useEffect(() => {
     let alive = true;
@@ -83,7 +87,20 @@ export function Account({
     setNick(store.prefs.nickname || '');
   }, [store.prefs.nickname]);
 
+  // 未登录且本机记过账号时，预填用户名，省得每次敲
+  useEffect(() => {
+    if (!user && !email && last) setEmail(last.username);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [last]);
+
   const fail = (e: unknown) => setMsg({ tone: 'err', text: cloudErrorText(e) });
+
+  /**
+   * 把输入统一成邮箱。
+   * 用户可能输「用户名」（本机映射过）也可能直接输邮箱，这里统一处理，
+   * 下方所有与平台的交互都只认邮箱。
+   */
+  const emailOf = (raw: string) => toEmail(raw).email;
 
   /* ------------------------------------------------------ 登录后：合并进度 */
   const afterSignIn = async () => {
@@ -110,8 +127,10 @@ export function Account({
 
       setLocalNickname(nick);
       setNick(nick);
+      // 记住「用户名 → 邮箱」：下次只输用户名就能登录
+      rememberAccount(nick, u.email ?? emailOf(email));
       await saveMyProgress(snapshotForCloud(), nick);
-      notify('登录成功，进度已同步');
+      notify('登录成功，进度已同步 · 下次打开会自动保持登录');
     } catch (e) {
       fail(e);
     }
@@ -123,7 +142,7 @@ export function Account({
     setBusy(true);
     setMsg(null);
     try {
-      const res = await signInWithPassword(email.trim(), password);
+      const res = await signInWithPassword(emailOf(email), password);
       if (res.error) {
         fail(res.error);
         return;
@@ -140,7 +159,7 @@ export function Account({
     setBusy(true);
     setMsg(null);
     try {
-      const res = await sendOtp(email.trim());
+      const res = await sendOtp(emailOf(email));
       if (res.error) {
         fail(res.error);
         return;
@@ -163,7 +182,7 @@ export function Account({
       const res = await verifyOtpForSignup({
         verificationId: String(pending.verificationId),
         token: code.trim(),
-        email: email.trim(),
+        email: emailOf(email),
         isExistingUser: Boolean(pending.isExistingUser),
         password: pending.isExistingUser ? undefined : password,
       });
@@ -183,7 +202,7 @@ export function Account({
     setBusy(true);
     setMsg(null);
     try {
-      const res = await signInWithOtp(email.trim());
+      const res = await signInWithOtp(emailOf(email));
       if (res.error) {
         fail(res.error);
         return;
@@ -227,7 +246,7 @@ export function Account({
     setBusy(true);
     setMsg(null);
     try {
-      const res = await resetPasswordForEmail(email.trim());
+      const res = await resetPasswordForEmail(emailOf(email));
       if (res.error) {
         fail(res.error);
         return;
@@ -374,12 +393,18 @@ export function Account({
                 className="btn nowrap"
                 disabled={!nickname.trim()}
                 onClick={() => {
-                  setLocalNickname(nickname.trim());
+                  const n = nickname.trim();
+                  setLocalNickname(n);
+                  // 用户名就是本机快捷登录用的「账号名」，改名后同步更新映射
+                  if (user?.email) rememberAccount(n, user.email);
                   notify('用户名已保存');
                 }}
               >
                 保存
               </button>
+            </div>
+            <div className="tiny" style={{ marginTop: 6 }}>
+              这个用户名同时是本机快捷登录的账号名 —— 下次打开只输它 + 密码即可。
             </div>
           </div>
 
@@ -394,8 +419,9 @@ export function Account({
 
           <div className="card card-flat">
             <div className="tiny" style={{ lineHeight: 1.9 }}>
-              作答过程中会自动把进度同步到云端。换设备后用同一个邮箱登录，进度会自动合并 ——
-              同一题取作答次数更多的一条，两边不会互相覆盖。
+              <b>登录状态会自动保持</b>：关闭页面、下次打开、换到别的页面再回来，都不用重新登录。
+              进度会自动同步到云端。换设备时用<b>同一个邮箱</b>登录（新设备第一次要输邮箱），
+              进度会自动合并 —— 同一题取作答次数更多的一条，两边不会互相覆盖。
             </div>
           </div>
 
@@ -470,16 +496,52 @@ export function Account({
 
           <div className="stack">
             <div>
-              <div className="optgroup-label">邮箱</div>
+              <div className="optgroup-label">
+                {mode === 'login' ? '用户名或邮箱' : '邮箱'}
+              </div>
               <input
                 className="input"
-                type="email"
+                type="text"
                 inputMode="email"
-                autoComplete="email"
+                autoComplete="username"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
                 value={email}
-                placeholder="you@example.com"
+                placeholder={
+                  mode === 'login'
+                    ? last
+                      ? `上次用的用户名：${last.username}`
+                      : '输入用户名或 you@example.com'
+                    : 'you@example.com（要能收验证码）'
+                }
                 onChange={(e) => setEmail(e.target.value)}
               />
+
+              {mode === 'login' && known.length > 0 ? (
+                <div className="row wrap" style={{ gap: 6, marginTop: 8 }}>
+                  <span className="tiny">本机账号：</span>
+                  {known.map((a) => (
+                    <button
+                      key={a.username}
+                      className="chip"
+                      onClick={() => {
+                        setEmail(a.username);
+                        setMsg(null);
+                      }}
+                    >
+                      {a.username}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+
+              {mode === 'login' && !last ? (
+                <div className="tiny" style={{ marginTop: 6 }}>
+                  第一次在这个设备登录？要输邮箱（账号是邮箱制的）。
+                  登录成功后本机会记住「用户名 → 邮箱」，以后只输用户名就行。
+                </div>
+              ) : null}
             </div>
 
             {stage === 'form' && (mode !== 'login' || method === 'password') ? (
