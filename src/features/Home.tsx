@@ -3,6 +3,8 @@ import { buildPractice } from '../core/practice';
 import type { PracticeSessionSpec } from '../core/practice';
 import { chapterStats, dueCount, TYPE_LABEL } from '../core/scheduler';
 import { useStore } from '../core/store';
+import { useCloudUser } from '../cloud/useCloudUser';
+import { CLOUD_FEATURES_ENABLED } from '../cloud/config';
 import type { Question, QuestionType } from '../core/types';
 import { Bar, pct } from '../components/ui';
 
@@ -25,6 +27,7 @@ function daysToExam(): number {
 
 export function Home({ onPractice, go }: Props) {
   const store = useStore();
+  const { user, ready } = useCloudUser();
   const now = Date.now();
   const due = dueCount(questions, store.records, now);
   const stats = chapterStats(questions, store.records);
@@ -38,6 +41,33 @@ export function Home({ onPractice, go }: Props) {
 
   return (
     <div className="stack-lg">
+      {/* ------------------------------------------------------ 登录状态条 */}
+      {ready ? (
+        user ? (
+          <div className="card card-flat" style={{ padding: '8px 12px' }}>
+            <div className="row-between">
+              <span className="tiny">
+                已登录 · <b>{store.prefs.nickname || '同学'}</b> · 进度自动云同步
+              </span>
+              <button className="btn btn-ghost btn-sm" onClick={() => go('account')}>
+                管理
+              </button>
+            </div>
+          </div>
+        ) : CLOUD_FEATURES_ENABLED ? (
+          <button
+            className="card card-flat"
+            style={{ padding: '8px 12px', textAlign: 'left', cursor: 'pointer', width: '100%' }}
+            onClick={() => go('account')}
+          >
+            <div className="row-between">
+              <span className="tiny">未登录 · 点此登录，换设备也能接着刷、还能上排行榜</span>
+              <span className="muted">→</span>
+            </div>
+          </button>
+        ) : null
+      ) : null}
+
       {/* ---------------------------------------------------------- 今日复习 */}
       <div className="hero">
         <div className="hero-blocks" aria-hidden>
